@@ -1,12 +1,12 @@
 name: Live BTC chart
 
 # Streams the Muse Academy live BTC chart to YouTube Live from a
-# GitHub-hosted runner (the runner has open internet, so RTMP egress works).
+# GitHub-hosted runner. ffmpeg sends plain RTMP to a local tunnel and
+# openssl s_client (OpenSSL) carries the TLS to YouTube's ingest, because
+# Ubuntu's ffmpeg (GnuTLS) is rejected at the TLS handshake.
 # Trigger manually from the Actions tab.
-#   mode=test : 30s dummy-key RTMP check. Proves the runner can reach
-#               YouTube's ingest (handshake + connect) without the real key.
-#               Verdict is printed in the log: "Stream mapping" present
-#               means ffmpeg opened the RTMP output.
+#   mode=test : 30s dummy-key RTMP check. Verdict is printed in the log:
+#               "Stream mapping" present means ffmpeg opened the RTMP output.
 #   mode=live : streams for `duration` seconds using the YT_STREAM_KEY
 #               repository secret. Set it in Settings > Secrets and
 #               variables > Actions > New repository secret.
@@ -36,7 +36,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core ffmpeg
+          sudo apt-get install -y -qq fonts-dejavu-core ffmpeg socat
           python3 -m pip install --break-system-packages pillow
 
       - name: Check ffmpeg
@@ -51,16 +51,32 @@ jobs:
       - name: Render one test frame
         run: python3 render_chart.py live-frame.png && ls -la live-frame.png
 
+      - name: TLS check (OpenSSL to YouTube ingest)
+        run: |
+          echo "--- curl HTTPS to a.rtmp.youtube.com ---"
+          curl -s -o /dev/null -w "%{http_code}\n" --max-time 10 https://a.rtmp.youtube.com/ || echo "curl exit $?"
+          echo "--- openssl s_client handshake ---"
+          timeout 12 openssl s_client -connect a.rtmp.youtube.com:443 -servername a.rtmp.youtube.com -brief </dev/null 2>&1 | head -8 || echo "s_client exit $?"
+
+      - name: Start OpenSSL RTMP tunnel
+        run: |
+          nohup socat TCP-LISTEN:1935,bind=127.0.0.1,reuseaddr,fork 'EXEC:"openssl s_client -connect a.rtmp.youtube.com:443 -servername a.rtmp.youtube.com -quiet"' > tunnel.log 2>&1 &
+          sleep 2
+          ss -ltn | grep 1935 && echo "tunnel listening" || echo "tunnel NOT listening"
+
       - name: Stream (test mode, dummy key, 30s)
         if: inputs.mode == 'test'
         env:
           YT_STREAM_KEY: dummy-test-key-0000
           DURATION_SEC: "30"
+          RTMP_URL: rtmp://127.0.0.1:1935/live2
         run: |
           chmod +x stream_loop.sh
           ./stream_loop.sh || true
           echo "--- ffmpeg log tail ---"
           tail -40 ffmpeg.log || true
+          echo "--- tunnel log ---"
+          tail -20 tunnel.log || true
           echo "--- verdict ---"
           if grep -q "Stream mapping" ffmpeg.log; then
             echo "RESULT: RTMP egress WORKS from the runner (ffmpeg opened the RTMP output)"
@@ -73,16 +89,19 @@ jobs:
         env:
           YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
           DURATION_SEC: ${{ inputs.duration }}
+          RTMP_URL: rtmp://127.0.0.1:1935/live2
         run: |
           chmod +x stream_loop.sh
           ./stream_loop.sh || true
           echo "--- ffmpeg log tail ---"
           tail -40 ffmpeg.log || true
 
-      - name: Upload ffmpeg log
+      - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-log
-          path: ffmpeg.log
+          name: stream-logs
+          path: |
+            ffmpeg.log
+            tunnel.log
           if-no-files-found: ignore
