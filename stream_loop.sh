@@ -21,16 +21,15 @@ REFRESH_PID=$!
 trap 'kill $REFRESH_PID 2>/dev/null; exit 0' INT TERM
 
 FFMPEG_ARGS=(
-  -loop 1 -framerate 1 -i live-frame.png
+  -re -loop 1 -framerate 1 -i live-frame.png
 )
 # Audio is optional: the workflow downloads the music bed at runtime;
 # if the file is missing the stream is video-only instead of failing.
 if [ -f music/screen-saver.mp3 ]; then
-  FFMPEG_ARGS+=(-stream_loop -1 -i music/screen-saver.mp3 -c:a aac -b:a 128k)
+  FFMPEG_ARGS+=(-re -stream_loop -1 -i music/screen-saver.mp3 -c:a aac -b:a 128k)
 fi
 FFMPEG_ARGS+=(
   -c:v libx264 -pix_fmt yuv420p -r 30 -g 60 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k
-  -shortest
   -f flv "${RTMP_URL}/${YT_STREAM_KEY}"
 )
 if [ "$DURATION_SEC" != "0" ]; then
