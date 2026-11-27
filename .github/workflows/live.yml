@@ -2,11 +2,10 @@ name: Live BTC chart
 
 # Streams the Muse Academy live BTC chart to YouTube Live from a
 # GitHub-hosted runner. ffmpeg sends plain RTMP to a local tunnel and
-# openssl s_client (OpenSSL) carries the TLS to YouTube's ingest, because
-# Ubuntu's ffmpeg (GnuTLS) is rejected at the TLS handshake.
+# openssl s_client (OpenSSL) carries the TLS to YouTube's ingest.
 # Trigger manually from the Actions tab.
-#   mode=test : 30s dummy-key RTMP check. Verdict is printed in the log:
-#               "Stream mapping" present means ffmpeg opened the RTMP output.
+#   mode=test : 30s dummy-key RTMP check plus an RTMP handshake probe
+#               across host/SNI variants. Verdict is printed in the log.
 #   mode=live : streams for `duration` seconds using the YT_STREAM_KEY
 #               repository secret. Set it in Settings > Secrets and
 #               variables > Actions > New repository secret.
@@ -16,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "test = 30s dummy-key RTMP check; live = stream to YouTube"
+        description: "test = probe + 30s dummy-key RTMP check; live = stream to YouTube"
         required: true
         default: "test"
         type: choice
@@ -57,6 +56,41 @@ jobs:
           curl -s -o /dev/null -w "%{http_code}\n" --max-time 10 https://a.rtmp.youtube.com/ || echo "curl exit $?"
           echo "--- openssl s_client handshake ---"
           timeout 12 openssl s_client -connect a.rtmp.youtube.com:443 -servername a.rtmp.youtube.com -brief </dev/null 2>&1 | head -8 || echo "s_client exit $?"
+
+      - name: Probe RTMP handshake (host/SNI variants)
+        run: |
+          python3 - <<'EOF'
+          import socket, ssl, struct, random
+          def probe(host, sni, port=443):
+              try:
+                  ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                  ctx.check_hostname = False
+                  ctx.verify_mode = ssl.CERT_NONE
+                  s = socket.create_connection((host, port), timeout=10)
+                  t = ctx.wrap_socket(s, server_hostname=sni)
+                  print(f"{host} SNI={sni}: TLS {t.version()} cipher {t.cipher()[0]}")
+                  c0 = b"\x03"
+                  c1 = struct.pack(">I", 0) + struct.pack(">I", 0) + bytes(random.randrange(256) for _ in range(1528))
+                  t.sendall(c0 + c1)
+                  t.settimeout(8)
+                  data = b""
+                  try:
+                      while len(data) < 3073:
+                          ch = t.recv(4096)
+                          if not ch:
+                              break
+                          data += ch
+                  except socket.timeout:
+                      pass
+                  print(f"  -> handshake bytes back: {len(data)}")
+                  t.close()
+              except Exception as e:
+                  print(f"{host} SNI={sni}: ERROR {e!r}")
+          probe("a.rtmp.youtube.com", "a.rtmp.youtube.com")
+          probe("rtmps.youtube.com", "rtmps.youtube.com")
+          probe("a.rtmp.youtube.com", "rtmps.youtube.com")
+          probe("b.rtmp.youtube.com", "b.rtmp.youtube.com")
+          EOF
 
       - name: Start OpenSSL RTMP tunnel
         run: |
