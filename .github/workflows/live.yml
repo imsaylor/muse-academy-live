@@ -34,12 +34,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check ffmpeg
-        run: ffmpeg -version | head -3
+        run: command -v ffmpeg && ffmpeg -version | head -3
 
-      - name: Install Python deps and fonts
+      - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core
+          sudo apt-get install -y -qq fonts-dejavu-core ffmpeg
           python3 -m pip install --break-system-packages pillow
 
       - name: Download background music
