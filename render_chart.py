@@ -18,9 +18,7 @@ Plus a data row (UTC clock, block height, fee, 24h volume, Fear & Greed).
 Usage: python3 render_chart.py [out.png]  (default: live-frame.png next to script)
 """
 import json
-import os
 import sys
-import tempfile
 import time
 import urllib.request
 from datetime import datetime, timezone, timedelta
@@ -327,18 +325,19 @@ def main():
     d.text((W - 48 - d.textlength(wib.strftime("Updated %H:%M:%S WIB"), font=f_small),
             1005), wib.strftime("Updated %H:%M:%S WIB"), font=f_small, fill=GREY)
 
-    # Write to a temp file in the same directory, then atomic-rename.
-    _dir = os.path.dirname(os.path.abspath(out)) or "."
-    _fd, tmp_path = tempfile.mkstemp(prefix=".frame-", suffix=".png", dir=_dir)
-    os.close(_fd)
-    img.save(tmp_path)
-    # Atomic publish: ffmpeg reads this file once per second while the
-    # background loop re-renders it. Writing directly to `out` leaves a
-    # partially-written PNG that ffmpeg rejects ("Invalid PNG signature"),
-    # which froze run #8's video and killed the stream after ~9 min.
-    # A temp file + os.replace() is atomic, so ffmpeg always sees a
-    # complete frame (old or new), never a partial one.
-    os.replace(tmp_path, out)
+    # Publish the frame IN PLACE (same inode) so ffmpeg's image2 loop,
+    # which re-reads by seeking the already-open file, sees the update.
+    # An atomic rename (os.replace) creates a NEW inode that ffmpeg never
+    # sees, which froze run #9's picture at the first frame even though
+    # new frames were rendered. To keep the partial-read window tiny,
+    # encode to an in-memory buffer first, then write the complete bytes
+    # in a single fast write (instead of a slow Pillow save to the file).
+    import io as _io
+    _buf = _io.BytesIO()
+    img.save(_buf, format="PNG")
+    _data = _buf.getvalue()
+    with open(out, "wb") as _f:
+        _f.write(_data)
     cg_note = ""
     if extra.get("cg_diff_pct") is not None:
         cg_note = f" cg_spot=${extra['cg_price']:,.2f} cg_diff={extra['cg_diff_pct']:+.2f}%"
